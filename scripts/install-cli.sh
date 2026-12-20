@@ -87,16 +87,21 @@ install -m 0755 "$tmp/skillgild" "$install_dir/skillgild" 2>/dev/null || {
 }
 
 say "Installed $("$install_dir/skillgild" version) to $install_dir/skillgild"
+# A piped installer cannot change the PATH of the shell that ran it, so when the
+# directory is not on PATH the next command is given by its full path: it works as
+# printed, in this same terminal.
+next="skillgild"
 case ":${PATH}:" in
   *":$install_dir:"*) ;;
   *)
+    next="$install_dir/skillgild"
     say ""
     say "$install_dir is not on your PATH. Add it, for example:"
     say "  export PATH=\"$install_dir:\$PATH\""
     ;;
 esac
 say ""
-say "Next: skillgild setup"
+say "Next: $next setup"
 say "It finds your coding agent, signs you in and registers the MCP server."
 say ""
 say "To name the agent yourself:"
