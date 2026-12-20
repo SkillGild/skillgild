@@ -266,6 +266,37 @@ func TestCommunityInstallSkipsOnboarding(t *testing.T) {
 	}
 }
 
+func TestSoleAgentForCommunityInstalls(t *testing.T) {
+	var none *onboarding
+	if id, _ := none.soleAgent(); id != "" {
+		t.Fatalf("nil onboarding picked %q", id)
+	}
+	if id, _ := testOnboarding(t).soleAgent(); id != "" {
+		t.Fatalf("no agents: picked %q", id)
+	}
+	if id, name := testOnboarding(t, "claude").soleAgent(); id != "claude-code" || name != "Claude Code" {
+		t.Fatalf("one agent: picked %q %q", id, name)
+	}
+	several := testOnboarding(t, "claude", "codex")
+	if id, _ := several.soleAgent(); id != "" {
+		t.Fatalf("two agents: picked %q", id)
+	}
+	// The agent chosen at the last setup breaks the tie, while it is still installed.
+	if err := writeSetupPreference(several.preferencePath, []byte(`{"agent":"codex"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := several.soleAgent(); id != "codex" {
+		t.Fatalf("remembered agent: picked %q", id)
+	}
+	gone := testOnboarding(t, "claude")
+	if err := writeSetupPreference(gone.preferencePath, []byte(`{"agent":"codex"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := gone.soleAgent(); id != "claude-code" {
+		t.Fatalf("remembered agent missing: picked %q", id)
+	}
+}
+
 func TestReadAgentConfigAndMatching(t *testing.T) {
 	for _, tomlConfig := range []bool{false, true} {
 		t.Run(fmt.Sprint(tomlConfig), func(t *testing.T) {

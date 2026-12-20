@@ -103,6 +103,30 @@ func (s *onboarding) detectedAgents() []setupAgent {
 	return found
 }
 
+// soleAgent is the agent to install a community skill for when none was named: the one
+// chosen at the last setup if it is still here, else the only one detected. It returns
+// nothing when there are none or several, and never asks or changes configuration.
+func (s *onboarding) soleAgent() (id, name string) {
+	if s == nil {
+		return "", ""
+	}
+	found := s.detectedAgents()
+	var previous struct {
+		Agent string `json:"agent"`
+	}
+	if raw, err := os.ReadFile(s.preferencePath); err == nil && json.Unmarshal(raw, &previous) == nil {
+		for _, agent := range found {
+			if agent.id == previous.Agent {
+				return agent.id, agent.name
+			}
+		}
+	}
+	if len(found) == 1 {
+		return found[0].id, found[0].name
+	}
+	return "", ""
+}
+
 func (s *onboarding) selectAgent(requested string) (string, error) {
 	if requested != "auto" {
 		for _, agent := range setupAgents {

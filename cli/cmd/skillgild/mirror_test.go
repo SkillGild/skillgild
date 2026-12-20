@@ -135,3 +135,43 @@ func TestInstallHostedEngineReplacesSkillMD(t *testing.T) {
 		t.Fatalf("want a checksum error, got %v", err)
 	}
 }
+
+// A community install with no --agent goes to the one agent found on the machine, from
+// SkillGild's mirror, without signing in or touching any agent configuration.
+func TestCommunityInstallUsesTheDetectedAgent(t *testing.T) {
+	t.Setenv(agentclient.EnvAPIKey, "sg_test_install")
+	data := mirrorArchive(t, tarEntry{name: "SKILL.md", body: "community instructions"})
+	sum := sha256.Sum256(data)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/skills/demo/source"):
+			_, _ = w.Write(data)
+		case strings.HasSuffix(r.URL.Path, "/skills/demo"):
+			_, _ = w.Write([]byte(`{"data":{"id":"demo","slug":"demo","name":"Demo","distribution_mode":"open_source","source_url":"https://example.test/demo","mirror":{"commit":"abc","sha256":"` + hex.EncodeToString(sum[:]) + `"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	one := testOnboarding(t, "claude")
+	one.authenticate = func(context.Context, string, bool) error { t.Fatal("community install signed in"); return nil }
+	one.register = func(context.Context, string) error {
+		t.Fatal("community install changed agent configuration")
+		return nil
+	}
+	if err := installWithSetup(context.Background(), server.URL, []string{"demo"}, one); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(one.home, ".claude", "skills", "demo", "SKILL.md")); err != nil || string(body) != "community instructions" {
+		t.Fatalf("not installed for the detected agent: %q %v", body, err)
+	}
+
+	// An explicit --target still wins over detection.
+	if err := installWithSetup(context.Background(), server.URL, []string{"demo", "--target", filepath.Join(one.home, "custom")}, one); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(one.home, "custom", "demo", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+}

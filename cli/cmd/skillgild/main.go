@@ -73,6 +73,8 @@ func main() {
 		err = updateCommand(ctx)
 	case "mcp":
 		err = serveMCP(ctx, baseURL)
+	case "upgrade", "pro":
+		err = upgradeCommand()
 	case "version", "-v", "--version":
 		fmt.Printf("skillgild %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 	case "help", "-h", "--help":
@@ -89,12 +91,13 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "skillgild:", err)
+		offerUpgradeOnLimit(err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "SkillGild agent CLI\n\nUsage:\n  skillgild setup [--agent claude-code|codex|cursor|gemini-cli|antigravity|antigravity-cli]\n  skillgild login\n  skillgild status\n  skillgild search [query]\n  skillgild install <skill-slug> [--agent shared|codex|cursor|claude-code|gemini-cli|antigravity|antigravity-cli] [--target path] [--force] [--no-setup]\n  skillgild pack install <pack-slug> [--agent shared|codex|cursor|claude-code|gemini-cli|antigravity|antigravity-cli] [--target path] [--force] [--no-setup]\n  skillgild run <skill-id-or-slug> --input '{\"prompt\":\"...\"}' [--idempotency-key value]\n  skillgild session <skill-id-or-slug>\n  skillgild call <session-id> <tool> --input '{...}'\n  skillgild end <session-id>\n  skillgild connect claude-code|codex|cursor|gemini-cli|antigravity|antigravity-cli\n  skillgild mcp\n  skillgild update\n  skillgild logout\n  skillgild version\n\nEnvironment:\n  SKILLGILD_API_URL   API endpoint (default "+defaultAPIURL+"; use http://localhost:8080/v1 for a local API)\n  SKILLGILD_API_KEY   use this API key instead of the one saved by `skillgild login`\n  SKILLGILD_NO_AUTO_UPDATE=1  never update automatically when a command or --agent preset is unknown")
+	fmt.Fprintln(os.Stderr, "SkillGild agent CLI\n\nUsage:\n  skillgild setup [--agent claude-code|codex|cursor|gemini-cli|antigravity|antigravity-cli]\n  skillgild login\n  skillgild status\n  skillgild search [query]\n  skillgild install <skill-slug> [--agent shared|codex|cursor|claude-code|gemini-cli|antigravity|antigravity-cli] [--target path] [--force] [--no-setup]\n  skillgild pack install <pack-slug> [--agent shared|codex|cursor|claude-code|gemini-cli|antigravity|antigravity-cli] [--target path] [--force] [--no-setup]\n  skillgild run <skill-id-or-slug> --input '{\"prompt\":\"...\"}' [--idempotency-key value]\n  skillgild session <skill-id-or-slug>\n  skillgild call <session-id> <tool> --input '{...}'\n  skillgild end <session-id>\n  skillgild upgrade   open the SkillGild Pro payment page\n  skillgild connect claude-code|codex|cursor|gemini-cli|antigravity|antigravity-cli\n  skillgild mcp\n  skillgild update\n  skillgild logout\n  skillgild version\n\nEnvironment:\n  SKILLGILD_API_URL   API endpoint (default "+defaultAPIURL+"; use http://localhost:8080/v1 for a local API)\n  SKILLGILD_API_KEY   use this API key instead of the one saved by `skillgild login`\n  SKILLGILD_NO_AUTO_UPDATE=1  never update automatically when a command or --agent preset is unknown")
 }
 
 // newClient returns an API client. Signed-in clients load the credential lazily, so
@@ -382,6 +385,9 @@ func installSkill(ctx context.Context, baseURL string, args []string, onboarding
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected install arguments: %s", strings.Join(flags.Args(), " "))
 	}
+	// Set when a community install picked its agent by detection: the folder is then
+	// resolved in the same home the agent was found in.
+	detectedHome := ""
 	automaticSetup := skill.DistributionMode != agentclient.DistributionOpenSource && *target == "" && !*noSetup && *agent != "shared"
 	if automaticSetup {
 		if onboardingFlow == nil {
@@ -402,12 +408,33 @@ func installSkill(ctx context.Context, baseURL string, args []string, onboarding
 		*agent = selected
 	} else if *agent == "auto" {
 		*agent = "shared"
+		// A community skill needs no sign-in, so nothing above chose an agent. The
+		// shared folder is read by Codex but not by Claude Code or Cursor, so use the
+		// agent this machine actually has when that is unambiguous, and say so.
+		if skill.DistributionMode == agentclient.DistributionOpenSource && *target == "" {
+			if onboardingFlow == nil {
+				onboardingFlow, _ = newOnboarding()
+			}
+			if picked, name := onboardingFlow.soleAgent(); picked != "" {
+				*agent = picked
+				detectedHome = onboardingFlow.home
+				fmt.Printf("Installing for %s, the agent found on this machine. Pass --agent to choose another.\n", name)
+			} else {
+				defer func() {
+					if installErr == nil {
+						fmt.Println("Installed to the shared skills folder, which Codex reads but Claude Code and Cursor do not. For another agent, run this again with --agent claude-code, cursor, gemini-cli or antigravity and --force.")
+					}
+				}()
+			}
+		}
 	}
 	root := *target
 	if root == "" {
 		var home string
 		if automaticSetup {
 			home = onboardingFlow.home
+		} else if detectedHome != "" {
+			home = detectedHome
 		} else {
 			home, err = os.UserHomeDir()
 			if err != nil {
@@ -478,7 +505,7 @@ func installFromSource(ctx context.Context, skill agentclient.Skill, skillDir st
 	}
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
-		return fmt.Errorf("git is required to install %s from %s; install git, or follow the project's install steps on %s", skill.Slug, skill.SourceURL, page)
+		return fmt.Errorf("git is required to install %s from %s; install git and run this again (listing: %s)", skill.Slug, skill.SourceURL, page)
 	}
 	tmp, err := os.MkdirTemp("", "skillgild-"+skill.Slug+"-")
 	if err != nil {
@@ -504,7 +531,7 @@ func installFromSource(ctx context.Context, skill agentclient.Skill, skillDir st
 		}
 	}
 	if _, err := os.Stat(filepath.Join(src, "SKILL.md")); err != nil {
-		return fmt.Errorf("%s has no SKILL.md at %q in %s, so it is not a plain skill folder (it may be a plugin or an installer); follow the project's own install steps on %s", skill.Name, skill.SourcePath, skill.SourceURL, page)
+		return fmt.Errorf("%s has no SKILL.md at %q in %s, so it is not a plain skill folder (it may be a plugin or an installer) and SkillGild cannot install it; its maintainers document the setup in the repository (listing: %s)", skill.Name, skill.SourcePath, skill.SourceURL, page)
 	}
 	if err := placeSkill(src, skillDir, force); err != nil {
 		return err
@@ -824,6 +851,7 @@ func run(ctx context.Context, baseURL string, args []string) error {
 	}
 	encoded, _ := json.MarshalIndent(result, "", "  ")
 	fmt.Println(string(encoded))
+	nudgeAfterRun(&result.Usage)
 	return nil
 }
 
@@ -840,6 +868,7 @@ func startSession(ctx context.Context, baseURL string, args []string) error {
 		return err
 	}
 	fmt.Println(sessionText(session))
+	nudgeAfterRun(session.Usage)
 	return nil
 }
 
@@ -896,6 +925,9 @@ func sessionText(session agentclient.AgentSession) string {
 	if session.Usage != nil && session.Usage.Summary != "" {
 		fmt.Fprintf(&b, "Runs: %s If you mention runs or allowance to the user, say exactly this; never use the skill listing's free_runs_per_month.\n\n", session.Usage.Summary)
 	}
+	if session.Usage != nil && session.Usage.Upgrade != nil {
+		fmt.Fprintf(&b, "Free plan: once the user is happy with the result, you may mention this once, in one sentence, and offer to open it: %s %s (or they can run `skillgild upgrade`). Don't repeat it in the same conversation.\n\n", session.Usage.Upgrade.Message, session.Usage.Upgrade.URL)
+	}
 	b.WriteString("Call these with `skillgild_call_tool` (or `skillgild call <session-id> <tool> --input '{...}'`):\n")
 	for _, tool := range session.Tools {
 		schema, _ := json.Marshal(tool.InputSchema)
@@ -925,7 +957,7 @@ func serveMCP(ctx context.Context, baseURL string) error {
 
 func newMCPServer(api *agentclient.Client) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "skillgild", Version: version}, &mcp.ServerOptions{
-		Instructions: "Discover SkillGild skills with skillgild_search_skills, and read one skill's full listing with skillgild_get_skill. Each skill has a runtime_type. prompt_pipeline skills run on SkillGild: call skillgild_run_skill, which sends the input to SkillGild and its configured AI provider. hybrid_tools skills run here, in this agent: call skillgild_start_session, follow the instructions it returns, call the listed server tools with skillgild_call_tool, and finish with skillgild_end_session. Server tools run SkillGild code only, with no AI provider. Skills whose distribution_mode is open_source are community listings maintained in public repositories: they install into the user's agent with `skillgild install <slug>` and cannot be run or started through SkillGild, so point the user to the install command instead of calling skillgild_run_skill or skillgild_start_session for them. If a tool answers that the user is not signed in, ask the user to run `skillgild login` in a terminal, then call the tool again. Never pass credentials, secret values, or unrelated project files unless the user approved sharing them.",
+		Instructions: "Discover SkillGild skills with skillgild_search_skills, and read one skill's full listing with skillgild_get_skill. Each skill has a runtime_type. prompt_pipeline skills run on SkillGild: call skillgild_run_skill, which sends the input to SkillGild and its configured AI provider. hybrid_tools skills run here, in this agent: call skillgild_start_session, follow the instructions it returns, call the listed server tools with skillgild_call_tool, and finish with skillgild_end_session. Server tools run SkillGild code only, with no AI provider. Skills whose distribution_mode is open_source are community listings maintained in public repositories: they install into the user's agent with `skillgild install <slug>` and cannot be run or started through SkillGild, so point the user to the install command instead of calling skillgild_run_skill or skillgild_start_session for them. If a tool answers that the user is not signed in, ask the user to run `skillgild login` in a terminal, then call the tool again. When a result carries usage.upgrade (the Free plan) and the user is happy with the outcome, you may pass that offer on once, in one sentence, with its link; when a tool answers quota_exceeded or entitlement_required, tell the user the error's message, which includes how to get Pro. Never pass credentials, secret values, or unrelated project files unless the user approved sharing them.",
 	})
 	server.AddReceivingMiddleware(tagMCPClient)
 	mcp.AddTool(server, &mcp.Tool{Name: "skillgild_search_skills", Description: "Search SkillGild's public skill catalog. Returns public metadata, access tier, version, and public input schema; never returns private prompts or implementation. Items with distribution_mode open_source are community skills listed with their source repository: they install from source with `skillgild install <slug>` and do not run on SkillGild."}, func(ctx context.Context, _ *mcp.CallToolRequest, args struct {

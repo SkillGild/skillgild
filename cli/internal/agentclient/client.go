@@ -101,6 +101,14 @@ type Usage struct {
 	ResetAt    time.Time `json:"reset_at"`
 	AccessTier string    `json:"access_tier"`
 	Summary    string    `json:"summary"`
+	// Upgrade is the Pro offer, set on the Free plan only.
+	Upgrade *Upgrade `json:"upgrade,omitempty"`
+}
+
+// Upgrade is the Pro offer the API attaches to Free-plan usage.
+type Upgrade struct {
+	Message string `json:"message"`
+	URL     string `json:"url"`
 }
 
 type ToolCallResult struct {
