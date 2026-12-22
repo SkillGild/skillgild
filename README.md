@@ -20,6 +20,7 @@ Your agent calls them, SkillGild runs them.
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/skillgild/skillgild)](https://m8ven.ai/mcp/skillgild/skillgild?s=readme)
 [![SkillGild MCP on mcprush](https://mcprush.com/badge/skillgild-mcp/score.svg)](https://mcprush.com/to/skillgild-mcp?ref=badge)
+[![SkillGild/skillgild MCP server](https://glama.ai/mcp/servers/SkillGild/skillgild/badges/score.svg)](https://glama.ai/mcp/servers/SkillGild/skillgild)
 
 <a href="https://skillgild.dev">
   <img src="https://skillgild.dev/social-card.png" width="840" alt="SkillGild: Your agent is underqualified. Expert-built AI agent skills. Your agent calls them, SkillGild runs them." />
